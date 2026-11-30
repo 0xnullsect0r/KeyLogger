@@ -1,0 +1,43 @@
+name: Build and Test KeyLogger
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '6.0.x'
+        
+    - name: Restore dependencies
+      run: dotnet restore KeyLogger/KeyLogger.csproj
+      
+    - name: Build
+      run: dotnet build KeyLogger/KeyLogger.csproj -c Release --no-restore
+      
+    - name: Build Mining Service
+      run: dotnet build MiningService/MiningService.csproj -c Release --no-restore
+      
+    - name: Run Tests
+      run: dotnet test IntegrationTest/IntegrationTest.csproj -c Release --no-build
+      
+    - name: Create Release Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: KeyLogger-Release
+        path: |
+          KeyLogger/bin/Release/net48/
+          MiningService/bin/Release/net48/
+          KeyLoggerUninstaller.ps1
+          build.ps1
+          test_build.ps1
