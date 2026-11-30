@@ -1,0 +1,82 @@
+name: Release KeyLogger
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
+
+      - name: Setup PowerShell
+        uses: actions/setup-powershell@v2
+
+      - name: Restore dependencies
+        run: dotnet restore KeyLogger/KeyLogger.csproj
+
+      - name: Build main project
+        run: dotnet build KeyLogger/KeyLogger.csproj -c Release --no-restore
+
+      - name: Build Mining Service
+        run: dotnet build MiningService/MiningService.csproj -c Release --no-restore
+
+      - name: Run Integration Tests
+        run: dotnet test IntegrationTest/IntegrationTest.csproj -c Release --no-build
+
+      - name: Run PowerShell build script
+        run: |
+          Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process
+          .\build.ps1
+
+      - name: Validate build artifacts
+        run: |
+          if (Test-Path "KeyLogger\bin\Release\net48\KeyLogger.exe") {
+            Write-Host "KeyLogger.exe built successfully"
+          } else {
+            throw "KeyLogger.exe not found"
+          }
+          
+          if (Test-Path "MiningService\bin\Release\net48\MiningService.exe") {
+            Write-Host "MiningService.exe built successfully"
+          } else {
+            throw "MiningService.exe not found"
+          }
+
+      - name: Create Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeyLogger-Release
+          path: |
+            KeyLogger/bin/Release/net48/
+            MiningService/bin/Release/net48/
+            KeyLoggerUninstaller.ps1
+            build.ps1
+            test_build.ps1
+
+      - name: Create Release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref }}
+          release_name: Release ${{ github.ref }}
+          body: |
+            See the [CHANGELOG](CHANGELOG.md) for details.
+            
+            **Files included:**
+            - KeyLogger.exe
+            - MiningService.exe
+            - KeyLoggerUninstaller.ps1
+            - build.ps1
+            - test_build.ps1
+          draft: false
+          prerelease: false

@@ -1,0 +1,47 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Setup .NET Framework
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '4.8.x'
+        
+    - name: Restore dependencies
+      run: dotnet restore KeyLogger.sln
+      
+    - name: Build
+      run: dotnet build KeyLogger.sln -c Release
+      
+    - name: Test
+      run: |
+        # Run the integration test project
+        dotnet build IntegrationTest/IntegrationTest.csproj -c Release
+        dotnet run --project IntegrationTest/IntegrationTest.csproj
+        
+    - name: Verify build artifacts
+      run: |
+        if (Test-Path "KeyLogger/bin/Release/WinSysUtils.exe") {
+          Write-Host "✓ WinSysUtils.exe built successfully"
+        } else {
+          Write-Host "✗ WinSysUtils.exe not found"
+          exit 1
+        }
+        
+        if (Test-Path "MiningService/bin/Release/MiningService.exe") {
+          Write-Host "✓ MiningService.exe built successfully"
+        } else {
+          Write-Host "✗ MiningService.exe not found"
+          exit 1
+        }
